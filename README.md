@@ -6,7 +6,6 @@ Tech Noir Poser custom nodes for ComfyUI.
 
 ## Nodes
 
-- `BLENDER_USER_CONFIG`
 - `CHANNELS`
 - `CleanMesh`
 - `CompositeCharacter`
@@ -22,9 +21,7 @@ Tech Noir Poser custom nodes for ComfyUI.
 - `PoserRenderOpenPose`
 - `PoserTemplateBind`
 - `RGB`
-- `RayCreatureRigBridge`
 - `RayProjectViewsToTexture`
-- `RayRenderGLBViews`
 - `RaySAMSegmentHairClothing`
 - `RaySomaxBake`
 - `RaySwapBaseColorTexture`

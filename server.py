@@ -1698,136 +1698,6 @@ async def post_deform_custom_mesh(request: web.Request) -> web.Response:
 # submit_comfy_workflow per the comfyui-script-only policy.
 
 
-@routes.post("/poser/render_glb")
-async def post_render_glb(request: web.Request) -> web.Response:
-    """POST /poser/render_glb — render a GLB from multiple angles via Blender.
-
-    Uses Blender 4.2 headless (BLENDER_EEVEE_NEXT) with 3-point studio
-    lighting. This is the explicit, repeatable render path for the harsh
-    9-10/10 visual critique of every pipeline stage — no ephemeral
-    ``docker exec blender`` calls.
-
-    Body:
-        {
-          "glb_b64": "...",             # GLB to render
-          "views": [                    # optional; default = front/right/back/left
-            {"azimuth": 0, "elevation": 5, "name": "front"}
-          ],
-          "resolution": 800,            # square render resolution
-          "samples": 64,                # EEVEE_NEXT TAA samples
-          "transparent": false,         # transparent background
-          "focal_length": 50,           # mm
-          "framing": 1.2               # camera margin multiplier (1.0=exact fit)
-        }
-
-    Returns: {"renders": [{"name": "front", "image_b64": "..."}, ...]}
-    """
-    try:
-        body = await request.json()
-    except json.JSONDecodeError:
-        return _err("invalid JSON body", 400)
-
-    import base64 as _b64
-    glb_bytes = _b64.b64decode(body.get("glb_b64", ""))
-    if not glb_bytes:
-        return _err("glb_b64 required", 400)
-
-    views = body.get("views")  # None → default 4 angles
-    resolution = int(body.get("resolution", 800))
-    width = body.get("width")
-    height = body.get("height")
-    samples = int(body.get("samples", 64))
-    transparent = bool(body.get("transparent", False))
-    focal_length = int(body.get("focal_length", 50))
-    framing = float(body.get("framing", 1.2))
-
-    try:
-        from .blender_render import render_glb
-        renders = await asyncio.to_thread(
-            render_glb, glb_bytes, views, resolution, samples,
-            transparent, focal_length, framing,
-            width if width is not None else resolution,
-            height if height is not None else resolution,
-        )
-    except Exception as e:
-        log.exception("render_glb failed")
-        return _err(f"render failed: {e}", 500)
-
-    return _json({
-        "status": "ok",
-        "renders": [
-            {"name": r["name"],
-             "image_b64": _b64.b64encode(r["png_bytes"]).decode("ascii")}
-            for r in renders
-        ],
-    })
-
-
-
-
-@routes.post("/poser/bridge_creature")
-async def post_bridge_creature(request: web.Request) -> web.Response:
-    """POST /poser/bridge_creature - bind a static textured mesh onto an
-    anyCreature species skeleton so it inherits that species baked
-    idle/move animations. Path (a) of GAME-KIT-PROGRESS.md (2026-08-25).
-    CPU-only Blender subprocess (creature_rig_bridge.bridge_creature).
-
-    Body:
-        {"creature_b64": "...",   # anyCreature GLB (armature + anims)
-         "mesh_b64": "...",       # static textured mesh GLB (e.g. TRELLIS)
-         "height_ratio": 1.0,
-         "max_influences": 3,
-         "strip_body": true,
-         "weight_falloff": "linear" | "inv_power",
-         "weight_power": 3.0,            # exponent for inv_power
-         "weight_window": "none" | "smoothstep",
-         "yaw_align": true},             # align mesh spine onto rig spine
-
-    Returns: {"status": "ok", "glb_b64": "...", "bones": N, "scale": f}
-    """
-    try:
-        body = await request.json()
-    except json.JSONDecodeError:
-        return _err("invalid JSON body", 400)
-
-    import base64 as _b64
-    import os as _os
-    import shutil as _shutil
-    import tempfile as _tf
-    creature_bytes = _b64.b64decode(body.get("creature_b64", ""))
-    mesh_bytes = _b64.b64decode(body.get("mesh_b64", ""))
-    if not creature_bytes or not mesh_bytes:
-        return _err("creature_b64 and mesh_b64 required", 400)
-
-    td = _tf.mkdtemp(prefix="bridge_http_")
-    try:
-        from .creature_rig_bridge import bridge_creature
-        out_path = _os.path.join(td, "bridged.glb")
-        stats = await asyncio.to_thread(
-            bridge_creature, creature_bytes, mesh_bytes, out_path,
-            float(body.get("height_ratio", 1.0)),
-            int(body.get("max_influences", 3)),
-            bool(body.get("strip_body", True)),
-            str(body.get("weight_falloff", "linear")),
-            float(body.get("weight_power", 2.0)),
-            str(body.get("weight_window", "none")),
-            bool(body.get("yaw_align", True)),
-        )
-        with open(out_path, "rb") as f:
-            glb_out = f.read()
-    except Exception as e:
-        log.exception("bridge_creature failed")
-        return _err(f"bridge failed: {e}", 500)
-    finally:
-        _shutil.rmtree(td, ignore_errors=True)
-
-    return _json({
-        "status": "ok",
-        "glb_b64": _b64.b64encode(glb_out).decode("ascii"),
-        "bones": stats.get("bones"),
-        "scale": stats.get("scale"),
-    })
-
 @routes.post("/poser/clean_mesh")
 async def post_clean_mesh(request: web.Request) -> web.Response:
     """POST /poser/clean_mesh - §4.42 mono mesh stage: weld -> repair ->
@@ -1876,10 +1746,9 @@ async def post_clean_mesh(request: web.Request) -> web.Response:
 async def post_render_textured(request: web.Request) -> web.Response:
     """POST /poser/render_textured — render a GLB's own texture via nvdiffrast.
 
-    Unlike ``/poser/render_glb`` (Blender), this samples the baseColorTexture
-    directly through the interpolated UVs, so the texture ALWAYS shows.
-    Blender 4.2 renders these GLBs flat gray (TRELLIS emits invalid texture
-    bytes + Blender's glTF importer mishandles the valid PNGs). This is the
+    Samples the baseColorTexture directly through the interpolated UVs, so
+    the texture ALWAYS shows (a glTF importer with a raster fallback
+    mishandles TRELLIS' texture bytes). This is the
     reliable "see the actual character" path.
 
     Body:
@@ -1906,7 +1775,7 @@ async def post_render_textured(request: web.Request) -> web.Response:
     fov = float(body.get("fov", 30.0))
     framing = float(body.get("framing", 1.2))
     bg = body.get("bg_color", [0.06, 0.06, 0.07])
-    # Accept the same preset-name shorthand as render_glb.
+    # Preset-name shorthand: "front" → {"azimuth": 0, "elevation": 5}.
     _PRESETS = {"front": (0, 5), "back": (180, 5), "left": (270, 5),
                 "right": (90, 5), "3q_left": (315, 5), "3q_right": (45, 5),
                 "front_left": (315, 5), "front_right": (45, 5)}
