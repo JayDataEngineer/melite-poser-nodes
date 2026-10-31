@@ -9,9 +9,12 @@ The py-soma-x library (``from soma import SOMALayer``) unifies Anny / MHR /
 SMPL / SMPL-X onto SOMA's canonical 18056-vertex topology, so they all answer
 to the same SOMA-77 joint poses Pose Studio produces.
 
-Model data lives under /mnt/data/models/cache/huggingface/models--nvidia--soma-x/
-(snapshots/<hash>/...), which is the HF cache. The ComfyUI container
-already mounts /mnt/data/models, so no extra volume wiring is needed.
+Model data lives in the shared HF snapshot cache
+(models--nvidia--soma-x/snapshots/<hash>/...), seated by ComfyUI's
+``hfcache`` folder category (the endpoint statement's
+extra_model_folders key). VENDOR RE-CURE (2026-11-01) — COMFYUI
+EXTENSION NEVER USE ENV VARIABLES: no absolute store literal, no
+process env; an unseated cache refuses loud naming the category.
 """
 from __future__ import annotations
 
@@ -581,15 +584,40 @@ class SkinEngine:
         """
         return self._extract_soma_x_transforms()[:, :3, 3]
 
-    def _find_soma_npz(self) -> Path:
-        """Locate SOMA_neutral.npz in the HF cache (under /mnt/data/models)."""
+    def _find_soma_npz(self, explicit: str = "") -> Path:
+        """Locate SOMA_neutral.npz: wired path or the HF cache seat.
+
+        The HF snapshot hash drifts across downloads, so the lookup is
+        an rglob for the soma-x snapshot layout — anchored at
+        ComfyUI's ``hfcache`` folder category (never a store
+        literal, never env). An explicit wired path wins when it
+        names an existing file.
+        """
+        if (explicit or "").strip() and Path((explicit or "").strip()).is_file():
+            return Path((explicit or "").strip())
+        try:
+            import folder_paths
+            homes = folder_paths.get_folder_paths("hfcache")
+        except ImportError:
+            homes = []
+        if not homes:
+            raise FileNotFoundError(
+                "melite-poser-nodes: no 'hfcache' home in ComfyUI's "
+                "folder machinery — seat the 'hfcache' key in the "
+                "endpoint statement's extra_model_folders and regenerate "
+                "data/runtime/comfyui/extra_model_paths.yaml (node "
+                "--experimental-strip-types "
+                "packages/engines/comfyui-cordis/scripts/provision.ts "
+                "paths), or wire an explicit SOMA_neutral.npz path. "
+                "(No store literal, no process env.)"
+            )
         candidates = list(
-            Path("/mnt/data/models").rglob("models--nvidia--soma-x/snapshots/*/SOMA_neutral.npz")
+            Path(homes[0]).rglob("models--nvidia--soma-x/snapshots/*/SOMA_neutral.npz")
         )
         if not candidates:
             raise FileNotFoundError(
-                "SOMA_neutral.npz not found under /mnt/data/models/. "
-                "Run: huggingface-cli download nvidia/soma-x"
+                f"SOMA_neutral.npz not found under the 'hfcache' seat "
+                f"({homes[0]}). Run: huggingface-cli download nvidia/soma-x"
             )
         return candidates[0]
 

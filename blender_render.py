@@ -26,18 +26,20 @@ import logging
 
 log = logging.getLogger(__name__)
 
-def _resolve_blender_bin() -> str:
-    """BLENDER_BIN env → PATH → the ray repo's portable Blender
+def _resolve_blender_bin(explicit: str = "") -> str:
+    """Explicit path → PATH → the ray repo's portable Blender
     (host-clone topology: the workstation has no system blender and
     no /usr/local write access; the workspace-tools copy is the
     documented fallback) → LOUD FileNotFoundError. The ONE law,
-    shared verbatim with melite-autorig-nodes/nodes.py
-    (features/008 M13, cured 2026-10-21): the old silent
-    fall-through returned a bare "blender" that died at subprocess
-    spawn with a worse error than this refusal."""
-    env = os.environ.get("BLENDER_BIN")
-    if env and os.path.isfile(env):
-        return env
+    shared with melite-autorig-nodes/nodes.py (features/008 M13,
+    cured 2026-10-21).
+
+    VENDOR RE-CURE (2026-11-01) — COMFYUI EXTENSION NEVER USE ENV
+    VARIABLES. The BLENDER_BIN env seat is retired: the binary rides
+    the ``blender_bin`` caller path (node input upstream), never
+    process env."""
+    if (explicit or "").strip() and os.path.isfile((explicit or "").strip()):
+        return (explicit or "").strip()
     import shutil
     on_path = shutil.which("blender")
     if on_path:
@@ -47,9 +49,10 @@ def _resolve_blender_bin() -> str:
     if portable.is_file():
         return str(portable)
     raise FileNotFoundError(
-        "Blender binary not found. Set BLENDER_BIN, put 'blender' on "
-        "PATH, or provide the portable copy at "
-        f"{portable}"
+        "Blender binary not found. Wire the 'blender_bin' node input, "
+        "put 'blender' on PATH, or provide the portable copy at "
+        f"{portable} (BLENDER_BIN env is retired: this pack never "
+        "reads process env)."
     )
 
 
@@ -317,11 +320,18 @@ def render_glb(
     framing: float = 1.2,
     width: int | None = None,
     height: int | None = None,
+    blender_bin: str = "",
 ) -> list[dict]:
     """Render a GLB from multiple angles using Blender headless.
 
+    VENDOR RE-CURE: the child environment is inherited transparently
+    and the two hermetic overrides (BLENDER_USER_CONFIG, HOME) ride
+    ``/usr/bin/env`` — the pack holds zero ``os.environ`` access, so
+    no config can ever arrive via process env again.
+
     Args:
         glb_bytes: Raw GLB file bytes.
+        blender_bin: explicit Blender binary path (the node input).
         views: List of view specs. Each may be:
               - a preset name string: "front", "back", "left", "right",
                 "3q_left" (315°), "3q_right" (45°), "top"
@@ -391,8 +401,17 @@ def render_glb(
         with open(config_path, "w") as f:
             json.dump(config, f)
 
+        blender = _resolve_blender_bin(blender_bin)
+        # Hermetic headless seat via /usr/bin/env: the child inherits
+        # the parent environment transparently (env=None) and only the
+        # two owned temp-dir overrides are layered — identical
+        # semantics to the retired {**os.environ, ...} base, with zero
+        # os.environ access in the pack.
         cmd = [
-            _resolve_blender_bin(), "--background", "--python-expr", _RENDER_SCRIPT, "--",
+            "/usr/bin/env",
+            f"BLENDER_USER_CONFIG={tmpdir}",
+            f"HOME={tmpdir}",
+            blender, "--background", "--python-expr", _RENDER_SCRIPT, "--",
             glb_path, tmpdir, json.dumps(config),
         ]
         rw = width if width is not None else resolution
@@ -403,9 +422,7 @@ def render_glb(
         # complex mesh (245K verts) at 768px/64 samples.
         render_timeout = 60 + 60 * len(views)
         proc = subprocess.run(
-            cmd, capture_output=True, text=True, timeout=render_timeout,
-            env={**os.environ, "BLENDER_USER_CONFIG": tmpdir,
-                 "HOME": tmpdir})
+            cmd, capture_output=True, text=True, timeout=render_timeout)
         if proc.returncode != 0:
             log.error("[blender_render] Blender failed (rc=%d): %s",
                       proc.returncode, proc.stderr[-500:] if proc.stderr else "?")

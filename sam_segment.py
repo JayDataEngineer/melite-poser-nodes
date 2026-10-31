@@ -46,27 +46,52 @@ import numpy as np
 log = logging.getLogger(__name__)
 
 
-# SAM checkpoint candidates — first existing wins. Order:
-#   1. $SAM_VIT_B_CHECKPOINT (explicit override)
-#   2. /mnt/data/models/image-gen/comfyui/sams/sam_vit_b_01ec64.pth (canonical host mount)
-#   3. /root/ComfyUI/models/sams/sam_vit_b_01ec64.pth (ComfyUI model dir)
-#   4. /tmp/sam_vit_b.pth (legacy path, kept for back-compat)
-_SAM_CKPT_CANDIDATES = (
-    os.environ.get("SAM_VIT_B_CHECKPOINT", ""),
-    "/mnt/data/models/image-gen/comfyui/sams/sam_vit_b_01ec64.pth",
-    "/root/ComfyUI/models/sams/sam_vit_b_01ec64.pth",
-    "/tmp/sam_vit_b.pth",
-)
+# VENDOR RE-CURE (2026-11-01) — COMFYUI EXTENSION NEVER USE ENV
+# VARIABLES. The $SAM_VIT_B_CHECKPOINT seat and the /mnt/data + /root
+# literals are retired: the checkpoint is Meta's official
+# sam_vit_b_01ec64.pth under ComfyUI's ``sams`` folder category (the
+# endpoint statement's extra_model_folders key), or the wired caller
+# path — never a literal, never env.
+_SAM_CKPT_FILENAME = "sam_vit_b_01ec64.pth"
 
 
-def _sam_checkpoint_path() -> str:
-    for p in _SAM_CKPT_CANDIDATES:
-        if p and os.path.isfile(p):
-            return p
+def _sam_checkpoint_path(explicit: str = "") -> str:
+    """Resolve the SAM ViT-B checkpoint: wired path or folder seat.
+
+    :param explicit: a wired caller path (the ``sam_checkpoint`` node
+        input) — wins when it names an existing file.
+    :raises RuntimeError: naming the ``sams`` category seat when
+        neither source names the checkpoint.
+    """
+    if (explicit or "").strip() and os.path.isfile((explicit or "").strip()):
+        return (explicit or "").strip()
+    try:
+        import folder_paths
+        hits = folder_paths.get_folder_paths("sams")
+    except ImportError:
+        hits = []
+    if hits:
+        candidate = os.path.join(hits[0], _SAM_CKPT_FILENAME)
+        if os.path.isfile(candidate):
+            return candidate
+        raise RuntimeError(
+            "melite-poser-nodes: SAM ViT-B checkpoint not found at "
+            f"{candidate} — the 'sams' folder category is seated but "
+            f"does not carry {_SAM_CKPT_FILENAME}. Provision it "
+            f"(huggingface-cli download downward2424/sam-vit-base "
+            f"{_SAM_CKPT_FILENAME}) or wire the 'sam_checkpoint' node "
+            "input. (SAM_VIT_B_CHECKPOINT env is retired: this pack "
+            "never reads process env.)"
+        )
     raise RuntimeError(
-        "SAM ViT-B checkpoint not found in any of: "
-        + ", ".join([p for p in _SAM_CKPT_CANDIDATES if p])
-        + ". Set SAM_VIT_B_CHECKPOINT or mount the checkpoint."
+        "melite-poser-nodes: no 'sams' home in ComfyUI's folder "
+        "machinery — seat the 'sams' key in the endpoint statement's "
+        "extra_model_folders and regenerate "
+        "data/runtime/comfyui/extra_model_paths.yaml (node "
+        "--experimental-strip-types "
+        "packages/engines/comfyui-cordis/scripts/provision.ts paths), "
+        "or wire the 'sam_checkpoint' node input at "
+        f"{_SAM_CKPT_FILENAME}."
     )
 
 
@@ -116,7 +141,7 @@ class _SAMAdapter:
         return getattr(self.sam, name)
 
 
-def _get_sam_predictor():
+def _get_sam_predictor(sam_checkpoint: str = ""):
     """Return a cached SamPredictor, wrapped so ComfyUI tracks its VRAM.
 
     The predictor's underlying ``sam`` model is wrapped in a
@@ -148,7 +173,7 @@ def _get_sam_predictor():
                 "this node pack). Original error: " + str(_e)
             ) from _e
 
-    ckpt = _sam_checkpoint_path()
+    ckpt = _sam_checkpoint_path(sam_checkpoint)
     cache_key = f"{_PIPELINE_KEY_PREFIX}{ckpt}"
 
     patcher = get_pipeline(cache_key)
@@ -183,11 +208,15 @@ def _get_sam_predictor():
         return predictor
 
 
-def segment_hair_clothing(image_bytes: bytes) -> tuple[bytes, bytes]:
+def segment_hair_clothing(
+    image_bytes: bytes, sam_checkpoint: str = "",
+) -> tuple[bytes, bytes]:
     """Segment a character image into hair + outfit sprites via SAM.
 
     Args:
         image_bytes: source character image (any PIL-readable format).
+        sam_checkpoint: wired checkpoint path (the ``sam_checkpoint``
+            node input) — empty resolves via the ``sams`` folder seat.
 
     Returns:
         (hair_png_bytes, outfit_png_bytes) — both composited on white.
@@ -226,7 +255,7 @@ def segment_hair_clothing(image_bytes: bytes) -> tuple[bytes, bytes]:
     cx = (xs.min() + xs.max()) // 2
 
     # SAM (PipelinePatcher-wrapped → ComfyUI-tracked)
-    predictor = _get_sam_predictor()
+    predictor = _get_sam_predictor(sam_checkpoint)
     predictor.set_image(img_rgb)
 
     # Hair: positive point at TOPMOST foreground pixel (definitely hair),

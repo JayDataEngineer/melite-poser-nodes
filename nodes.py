@@ -520,7 +520,16 @@ class RaySAMSegmentHairClothing:
             "required": {
                 "image": ("IMAGE", {
                     "tooltip": "Source character image — connect a LoadImage output here."}),
-            }
+            },
+            # VENDOR RE-CURE: the checkpoint rides a node input, never
+            # env (SAM_VIT_B_CHECKPOINT retired).
+            "optional": {
+                "sam_checkpoint": ("STRING", {
+                    "default": "", "multiline": False,
+                    "tooltip": "sam_vit_b_01ec64.pth path (defaults to "
+                               "ComfyUI's sams folder seat)",
+                }),
+            },
         }
 
     RETURN_TYPES = ("STRING",)
@@ -529,14 +538,15 @@ class RaySAMSegmentHairClothing:
     CATEGORY = "TechNoir/Image"
     OUTPUT_NODE = True
 
-    def segment(self, image):
+    def segment(self, image, sam_checkpoint=""):
         import folder_paths
         from .sam_segment import segment_hair_clothing
 
         image_bytes = _image_tensor_to_png_bytes(image)
 
         t0 = time.perf_counter()
-        hair_png, outfit_png = segment_hair_clothing(image_bytes)
+        hair_png, outfit_png = segment_hair_clothing(
+            image_bytes, sam_checkpoint=sam_checkpoint)
 
         out_dir = folder_paths.get_output_directory()
         ts = int(time.time() * 1000)
@@ -1990,6 +2000,14 @@ class RayRenderGLBViews:
                 "focal_length": ("INT", {"default": 50, "min": 10, "max": 400}),
                 "transparent": ("BOOLEAN", {"default": False}),
             },
+            # VENDOR RE-CURE: the Blender binary rides a node input,
+            # never env (BLENDER_BIN retired).
+            "optional": {
+                "blender_bin": ("STRING", {"default": "",
+                    "multiline": False,
+                    "tooltip": "Explicit Blender binary path (defaults to "
+                               "PATH lookup, then the portable copy)."}),
+            },
         }
 
     RETURN_TYPES = ("IMAGE",) * len(_MELITE_RENDER_VIEWS)
@@ -2000,7 +2018,7 @@ class RayRenderGLBViews:
 
     def render(self, glb_path: str, resolution: int = 768, samples: int = 64,
                framing: float = 1.2, focal_length: int = 50,
-               transparent: bool = False):
+               transparent: bool = False, blender_bin: str = ""):
         import folder_paths
         import numpy as np
         import torch
@@ -2034,6 +2052,7 @@ class RayRenderGLBViews:
             framing=framing,
             width=resolution,
             height=resolution,
+            blender_bin=blender_bin,
         )
         log.info("[RayRenderGLBViews] %.1fs → %d views",
                  time.perf_counter() - t0, len(renders))
